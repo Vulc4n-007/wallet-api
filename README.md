@@ -39,6 +39,46 @@ conflicts, invalid inputs, exact large amounts, overflow, and restart persistenc
 A database trigger deliberately fails the credit after the debit to verify that
 the entire transfer and its idempotency reservation roll back.
 
+The expanded QA suite also exercises hostile JSON/UUID/amount inputs, request
+framing, slow request deadlines, pool/lock/statement timeouts, 1,000 operations
+against a reference model, cross-instance duplicate deliveries, deferred COMMIT
+failure, and real query plans on 100,000-row tables.
+
+For destructive fault tests, install PostgreSQL 17 server tools locally and run:
+
+```sh
+npm run test:resilience
+```
+
+This suite creates its **own temporary PostgreSQL cluster** on a free localhost
+port. It never stops the database named by `DATABASE_URL` or `TEST_DATABASE_URL`.
+It kills its own API processes, terminates its own database backends, performs
+unclean PostgreSQL shutdowns, and checks rollback, committed-data recovery and
+idempotent retries. A database advisory-lock barrier pauses real requests at known
+transaction phases; there are no timing sleeps or fault hooks in application code.
+Common PostgreSQL binary locations are detected automatically; set `PG_BIN` to the
+directory containing `initdb` and `pg_ctl` if needed. Do not run it as root, since
+PostgreSQL refuses to initialize a cluster as root. CI runs these tests separately.
+
+For an HTTP benchmark with money-conservation assertions:
+
+```sh
+docker compose run --build --rm test npm run benchmark
+```
+
+The default runs 1,000 requests for each workload. To run longer:
+
+```sh
+docker compose run --build --rm \
+  -e BENCHMARK_REQUESTS=10000 -e BENCHMARK_SOAK_SECONDS=60 \
+  test npm run benchmark
+```
+
+The benchmark uses a private schema and reports throughput, latency percentiles,
+unique posted transfers, memory and errors. Duplicate-response throughput is not
+new-transfer throughput. See [the QA report](docs/QA_REPORT.md) and
+[recorded benchmark data](docs/benchmark.json) for results and coverage limits.
+
 GitHub Actions runs the same Compose startup, waits for API health, and runs the
 test command. To run directly with Node.js 22.9+ and an existing PostgreSQL:
 
@@ -131,6 +171,13 @@ identifiable; unexpected failures return a generic 500 without database details.
   account too, preventing lost updates and concurrent overflow.
 - A database `CHECK` constraint independently prevents negative balances. A
   refusal changes neither balance; any unexpected write failure rolls back both.
+- Checked-out database clients handle connection error events as well as query
+  failures, so a terminated backend cannot crash the API through an unhandled
+  event. Broken clients are discarded. Identifiable database outages and pool
+  exhaustion return 503.
+- Idle/slow request reception is bounded by 15-second inactivity and receive
+  deadlines (checked every second). On graceful shutdown, active responses close
+  their connections after completing so keep-alive does not stall process exit.
 - Deposit and transfer requests optionally accept `Idempotency-Key` (1–128 ASCII
   letters, digits, `.`, `_`, `:`, or `-`). Keys are scoped by the account being
   funded/debited and operation. Since there is no caller model in this exercise,

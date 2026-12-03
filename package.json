@@ -12,7 +12,9 @@
     "build": "tsc -p tsconfig.json",
     "start": "node --env-file-if-exists=.env dist/server.js",
     "typecheck": "tsc -p tsconfig.test.json",
-    "test": "node --env-file-if-exists=.env --import tsx --test test/*.test.ts"
+    "test": "node --env-file-if-exists=.env --import tsx --test test/*.test.ts",
+    "test:resilience": "npm run build && node --import tsx --test --test-concurrency=1 test/resilience/*.test.ts",
+    "benchmark": "node --env-file-if-exists=.env --import tsx test/benchmark.ts"
   },
   "dependencies": {
     "fastify": "^5.12.8",

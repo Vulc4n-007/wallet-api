@@ -58,3 +58,20 @@ jobs:
       - name: Stop services
         if: always()
         run: docker compose down --volumes
+
+  resilience:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install PostgreSQL 17 tools for the disposable crash-test cluster
+        run: sudo apt-get update && sudo apt-get install -y postgresql-17
+      - run: npm ci
+      - name: Kill processes and verify rollback, crash recovery and safe retries
+        run: npm run test:resilience

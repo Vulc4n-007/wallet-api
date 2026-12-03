@@ -4,7 +4,8 @@ import type { FastifyError, FastifyServerOptions } from 'fastify';
 import type { Database } from './db.js';
 import { accountBody, deposit, failure, MAX_BALANCE, mutate, transfer } from './wallet.js';
 
-const uuid = { type: 'string', format: 'uuid' };
+// ajv-formats also accepts urn:uuid: identifiers, which PostgreSQL does not.
+const uuid = { type: 'string', format: 'uuid', minLength: 36, maxLength: 36 };
 const amount = { type: 'string', pattern: '^[1-9][0-9]{0,18}$' };
 const accountParams = {
   type: 'object', additionalProperties: false, required: ['id'], properties: { id: uuid },
@@ -19,11 +20,22 @@ export function buildApp(pool: Database, options: Pick<FastifyServerOptions, 'lo
   const app = Fastify({
     ...options,
     bodyLimit: 16_384,
+    requestTimeout: 15_000,
+    connectionTimeout: 15_000,
+    http: { headersTimeout: 15_000, connectionsCheckingInterval: 1_000 },
     // Reject invalid values instead of silently coercing numbers or removing fields.
     ajv: { customOptions: { coerceTypes: false, removeAdditional: false, useDefaults: false } },
   });
 
   const onPoolError = (error: Error) => app.log.error({ err: error }, 'Idle database connection failed');
+  let closing = false;
+  app.addHook('preClose', async () => { closing = true; });
+  app.addHook('onSend', async (_request, reply, payload) => {
+    // A request active when shutdown starts must not leave a keep-alive socket
+    // behind after it completes, delaying shutdown beyond the container grace.
+    if (closing) reply.header('connection', 'close');
+    return payload;
+  });
   pool.on('error', onPoolError);
   app.addHook('onClose', async () => {
     await pool.end();
@@ -39,7 +51,11 @@ export function buildApp(pool: Database, options: Pick<FastifyServerOptions, 'lo
     const code = (error as { code?: string }).code;
     const unavailable = code === '55P03' || code === '57014' || code === '40P01'
       || code === '40001' || code === 'ECONNREFUSED' || code === 'ECONNRESET'
-      || code === '57P01' || code?.startsWith('08');
+      || code === '57P01' || code === '57P02' || code === '57P03' || code === '53300'
+      || code === 'ETIMEDOUT' || code === 'EPIPE' || code?.startsWith('08')
+      // pg-pool and broken sockets sometimes supply a message without a code.
+      || ['timeout exceeded when trying to connect', 'Connection terminated unexpectedly',
+        'Connection terminated due to connection timeout'].includes(error.message);
     const result = unavailable
       ? failure(503, 'SERVICE_UNAVAILABLE', 'Database temporarily unavailable. Retry with the same idempotency key.')
       : failure(500, 'INTERNAL_ERROR', 'An unexpected error occurred.');

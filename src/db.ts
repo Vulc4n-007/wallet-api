@@ -19,6 +19,11 @@ export type Database = ReturnType<typeof createPool>;
 export async function transaction<T>(pool: Database, work: (client: PoolClient) => Promise<T>) {
   const client = await pool.connect();
   let discard = false;
+  // pg-pool handles errors on idle clients, but a checked-out transaction client
+  // needs its own listener. A dying backend can emit an error after its query
+  // rejects; without this listener Node terminates the entire API process.
+  const onConnectionError = () => { discard = true; };
+  client.on('error', onConnectionError);
   try {
     await client.query('BEGIN');
     const result = await work(client);
@@ -33,6 +38,7 @@ export async function transaction<T>(pool: Database, work: (client: PoolClient) 
     throw error;
   } finally {
     client.release(discard);
+    client.off('error', onConnectionError);
   }
 }
 

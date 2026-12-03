@@ -11,7 +11,7 @@ possible input, interleaving, operating-system failure or vulnerability is cover
 | Check | Result |
 |---|---|
 | TypeScript type check and compiled build | Passed |
-| Standard integration/adversarial/HTTP/index suite | 41 passed, 0 failed |
+| Standard integration/adversarial/HTTP/index suite | 43 passed, 0 failed |
 | Real-process and PostgreSQL crash suite | 11 passed, 0 failed |
 | Measured HTTP benchmark requests | 890,227 |
 | Unique transfers posted during measured workloads | 216,047 |
@@ -41,6 +41,9 @@ new service dependencies were needed.
 The standard PostgreSQL suite and the separate destructive suite check:
 
 - Account creation and balance reads; missing accounts and malformed IDs.
+- Account-creation injection and pollution payloads, supplied IDs/balances and
+  SQL-shaped query parameters; rejected bodies never reach INSERT, and ignored
+  query parameters cannot override server-generated IDs or zero initial balances.
 - Successful, exact-balance, insufficient-funds and self-transfers.
 - PostgreSQL BIGINT boundaries, overflow races and values above JavaScript's
   safe integer range; no floating-point coercion.

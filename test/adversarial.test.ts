@@ -278,3 +278,46 @@ test('a failure at COMMIT rolls back both completed balance writes and the saved
   assert.equal((await send(a, b, '10', 'commit-failure')).statusCode, 201);
   assert.equal(await read(a), 90n); assert.equal(await read(b), 10n);
 });
+
+test('account creation rejects injection, pollution and supplied identity/balance fields before INSERT', async () => {
+  const before = (await pool.query('SELECT count(*)::int AS n FROM accounts')).rows[0].n;
+  const payloads = [
+    { id: "'; DROP TABLE accounts; --" },
+    { accountId: randomUUID() },
+    { balancePaise: '999999999' },
+    { balance_paise: '999999999' },
+    { name: "admin'); SELECT pg_sleep(10); --" },
+    { name: '<script>alert(1)</script>' },
+    { $where: 'process.exit(1)' },
+    { $set: { balance_paise: '999999999' } },
+    { sql: 'DELETE FROM accounts' },
+    "'; DROP TABLE accounts; --",
+    [], null,
+  ].map((payload) => JSON.stringify(payload));
+  payloads.push('{"__proto__":{"polluted":true}}', '{"constructor":{"prototype":{"polluted":true}}}');
+  for (const payload of payloads) {
+    const response = await app.inject({ method: 'POST', url: '/accounts',
+      headers: { 'content-type': 'application/json' }, payload });
+    assert.equal(response.statusCode, 400, response.body);
+    assert.equal(response.json().error.code, 'INVALID_REQUEST');
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM accounts')).rows[0].n, before);
+  }
+  assert.equal(({} as { polluted?: boolean }).polluted, undefined);
+  const valid = await app.inject({ method: 'POST', url: '/accounts', payload: {} });
+  assert.equal(valid.statusCode, 201);
+  assert.equal(valid.json().balancePaise, '0');
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM accounts')).rows[0].n, before + 1);
+});
+
+test('query strings cannot inject SQL or override account creation and balance inputs', async () => {
+  const suppliedId = randomUUID();
+  const query = new URLSearchParams({ id: suppliedId, balancePaise: '1000000', sql: "'; DROP TABLE accounts; --" });
+  const created = await app.inject({ method: 'POST', url: `/accounts?${query}`, payload: {} });
+  assert.equal(created.statusCode, 201);
+  assert.notEqual(created.json().accountId, suppliedId);
+  assert.equal(created.json().balancePaise, '0');
+  const response = await app.inject({ method: 'GET', url: `/accounts/${created.json().accountId}/balance?${query}` });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.json(), created.json());
+  assert.equal((await pool.query('SELECT 1 FROM accounts WHERE id=$1', [suppliedId])).rowCount, 0);
+});

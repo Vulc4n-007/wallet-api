@@ -1,0 +1,60 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and start API with PostgreSQL
+        run: docker compose up --build --wait api
+      - name: Typecheck and test against PostgreSQL
+        run: docker compose run --build --rm test
+      - name: Create persistent HTTP smoke-test data
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { writeFileSync } from 'node:fs';
+          const created = await fetch('http://localhost:3000/accounts', { method: 'POST' });
+          assert.equal(created.status, 201);
+          const { accountId } = await created.json();
+          const funded = await fetch(`http://localhost:3000/accounts/${accountId}/deposits`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'idempotency-key': 'restart-check' },
+            body: JSON.stringify({ amountPaise: '123' }),
+          });
+          assert.equal(funded.status, 200);
+          writeFileSync('/tmp/wallet-ci-account', accountId);
+          JS
+      - name: Recreate containers while preserving the database volume
+        run: |
+          docker compose down
+          docker compose up --wait api
+      - name: Verify balance and idempotency survived container recreation
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const accountId = readFileSync('/tmp/wallet-ci-account', 'utf8');
+          const replay = await fetch(`http://localhost:3000/accounts/${accountId}/deposits`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'idempotency-key': 'restart-check' },
+            body: JSON.stringify({ amountPaise: '123' }),
+          });
+          assert.equal(replay.status, 200);
+          assert.equal((await replay.json()).balancePaise, '123');
+          const balance = await fetch(`http://localhost:3000/accounts/${accountId}/balance`);
+          assert.equal(balance.status, 200);
+          assert.equal((await balance.json()).balancePaise, '123');
+          JS
+      - name: Show service logs on failure
+        if: failure()
+        run: docker compose logs
+      - name: Stop services
+        if: always()
+        run: docker compose down --volumes
